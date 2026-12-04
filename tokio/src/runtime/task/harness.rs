@@ -318,7 +318,12 @@ where
             // 2. The task is not completed so the `JoinHandle` was able to unset
             //    `JOIN_WAKER` bit itself to get mutable access to the waker.
             //    The runtime will not access the waker when this flag is unset.
-            unsafe { self.trailer().set_waker(None) };
+            //
+            // As with the output above, a panic in the waker's destructor is
+            // swallowed, so that the reference below is still released.
+            let _ = panic::catch_unwind(panic::AssertUnwindSafe(|| unsafe {
+                self.trailer().set_waker(None)
+            }));
         }
 
         // Drop the `JoinHandle` reference, possibly deallocating the task
@@ -346,7 +351,14 @@ where
                 // Notify the waker. Reading the waker field is safe per rule 4
                 // in task/mod.rs, since the JOIN_WAKER bit is set and the call
                 // to transition_to_complete() above set the COMPLETE bit.
-                self.trailer().wake_join();
+                //
+                // A panic in the waker is caught on its own, so that the
+                // `JOIN_WAKER` bit is still unset below and the waker is then
+                // dropped by its owner rather than when the task is
+                // deallocated.
+                let _ = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+                    self.trailer().wake_join();
+                }));
 
                 // Inform the `JoinHandle` that we are done waking the waker by
                 // unsetting the `JOIN_WAKER` bit. If the `JoinHandle` has
