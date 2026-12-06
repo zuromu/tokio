@@ -318,21 +318,23 @@ fn contains_impl_trait(ty: &syn::Type) -> bool {
         syn::Type::Tuple(t) => t.elems.iter().any(contains_impl_trait),
         syn::Type::Paren(t) => contains_impl_trait(&t.elem),
         syn::Type::Group(t) => contains_impl_trait(&t.elem),
-        syn::Type::Path(t) => match t.path.segments.last() {
-            Some(segment) => match &segment.arguments {
-                syn::PathArguments::AngleBracketed(args) => args.args.iter().any(|arg| match arg {
-                    syn::GenericArgument::Type(t) => contains_impl_trait(t),
-                    syn::GenericArgument::AssocType(t) => contains_impl_trait(&t.ty),
-                    _ => false,
-                }),
-                syn::PathArguments::Parenthesized(args) => {
-                    args.inputs.iter().any(|arg| contains_impl_trait(&arg.ty))
-                        || matches!(&args.output, syn::ReturnType::Type(_, t) if contains_impl_trait(t))
-                }
-                syn::PathArguments::None => false,
-            },
-            None => false,
-        },
+        syn::Type::Path(t) => {
+            t.qself.as_ref().is_some_and(|q| contains_impl_trait(&q.ty))
+                || t.path.segments.iter().any(|segment| match &segment.arguments {
+                    syn::PathArguments::AngleBracketed(args) => {
+                        args.args.iter().any(|arg| match arg {
+                            syn::GenericArgument::Type(t) => contains_impl_trait(t),
+                            syn::GenericArgument::AssocType(t) => contains_impl_trait(&t.ty),
+                            _ => false,
+                        })
+                    }
+                    syn::PathArguments::Parenthesized(args) => {
+                        args.inputs.iter().any(|arg| contains_impl_trait(&arg.ty))
+                            || matches!(&args.output, syn::ReturnType::Type(_, t) if contains_impl_trait(t))
+                    }
+                    syn::PathArguments::None => false,
+                })
+        }
         _ => false,
     }
 }
@@ -540,11 +542,42 @@ fn parse_knobs(mut input: ItemFn, is_test: bool, config: FinalConfig) -> TokenSt
         syn::ReturnType::Type(_, ret_type) => quote! { #ret_type },
     };
 
+    // Inform the `async` block of the function's return type before type-checking
+    // its body, so `?` diagnostics and return-type coercions (e.g. `Box<dyn Error>`)
+    // match a regular `async fn`.
+    let typed_async_body = match &input.sig.output {
+        syn::ReturnType::Type(_, ret_type)
+            if !matches!(**ret_type, syn::Type::Never(_)) && !contains_impl_trait(ret_type) =>
+        {
+            let ret_ident = Ident::new("__tokio_ret", Span::mixed_site());
+            Some(quote! {
+                async {
+                    if let ::core::option::Option::Some(#ret_ident) =
+                        ::core::option::Option::None::<#ret_type>
+                    {
+                        return #ret_ident;
+                    }
+                    if true #body else {
+                        loop {
+                            ::core::hint::spin_loop();
+                        }
+                    }
+                }
+            })
+        }
+        _ => None,
+    };
+
     let body = if is_test {
+        let async_body = typed_async_body.unwrap_or_else(|| quote! { async #body });
         quote! {
-            let body = async #body;
+            let body = #async_body;
             #crate_path::pin!(body);
             let body: ::core::pin::Pin<&mut dyn ::core::future::Future<Output = #output_type>> = body;
+        }
+    } else if let Some(async_body) = typed_async_body {
+        quote! {
+            let body = #async_body;
         }
     } else {
         // force typecheck without runtime overhead

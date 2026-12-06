@@ -100,6 +100,16 @@ async fn test_macro_should_handle_the_name_if_provided() {
     assert_eq!("a valid runtime name", handle.name().unwrap())
 }
 
+// https://github.com/tokio-rs/tokio/issues/6930
+#[tokio::test]
+async fn test_macro_return_type_coercion() -> Result<(), Box<dyn std::error::Error>> {
+    if true {
+        Ok(())
+    } else {
+        Err(Box::new(std::io::Error::other("request failed")))
+    }
+}
+
 #[cfg(tokio_unstable)]
 pub mod macro_rt_arg_unhandled_panic {
     use tokio_test::assert_err;
