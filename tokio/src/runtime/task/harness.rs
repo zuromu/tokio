@@ -77,11 +77,19 @@ impl RawTask {
                 // The old ref-count is retained for now to ensure that the task
                 // is not dropped during the call to `schedule` if the call
                 // drops the task it was given.
-                self.schedule();
+                //
+                // The ref-count must be released even if `schedule` panics, for
+                // example because a waker it calls panics. Otherwise the task is
+                // never freed, and neither is anything its scheduler points at.
+                let res = panic::catch_unwind(panic::AssertUnwindSafe(|| self.schedule()));
 
                 // Now that we have completed the call to schedule, we can
                 // release our ref-count.
                 self.drop_reference();
+
+                if let Err(payload) = res {
+                    panic::resume_unwind(payload);
+                }
             }
             TransitionToNotifiedByVal::Dealloc => {
                 self.dealloc();
