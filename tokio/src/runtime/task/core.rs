@@ -571,6 +571,10 @@ impl Trailer {
         });
     }
 
+    pub(super) unsafe fn take_waker(&self) -> Option<Waker> {
+        self.waker.with_mut(|ptr| (*ptr).take())
+    }
+
     pub(super) unsafe fn will_wake(&self, waker: &Waker) -> bool {
         self.waker
             .with(|ptr| (*ptr).as_ref().unwrap().will_wake(waker))
