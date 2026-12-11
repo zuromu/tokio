@@ -68,6 +68,29 @@ async fn fifo_simple_send() -> io::Result<()> {
 }
 
 #[tokio::test]
+async fn sender_shutdown_closes_write_end() -> io::Result<()> {
+    use std::time::Duration;
+
+    let (mut tx, mut rx) = pipe::pipe()?;
+
+    tx.write_all(b"hello").await?;
+    tx.shutdown().await?;
+
+    // The reader must observe EOF once the buffered data has been consumed.
+    let mut buf = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), rx.read_to_end(&mut buf))
+        .await
+        .expect("reader did not observe EOF after shutdown")?;
+    assert_eq!(buf, b"hello".to_vec());
+
+    // Writes after shutdown must fail.
+    let err = assert_err!(tx.write_all(b"after shutdown").await);
+    assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+
+    Ok(())
+}
+
+#[tokio::test]
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[cfg_attr(miri, ignore)] // No `mkfifo` in miri.
 async fn fifo_simple_send_sender_first() -> io::Result<()> {
